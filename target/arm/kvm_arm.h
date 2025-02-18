@@ -14,6 +14,7 @@
 #include "qapi/qapi-types-misc-arm.h"
 #include "system/kvm.h"
 #include "target/arm/cpu-qom.h"
+#include "target/arm/cpu.h"
 
 #define KVM_ARM_VGIC_V2   (1 << 0)
 #define KVM_ARM_VGIC_V3   (1 << 1)
@@ -206,6 +207,8 @@ bool kvm_arm_mte_supported(void);
  * Returns true if KVM can enable EL2 and false otherwise.
  */
 bool kvm_arm_el2_supported(void);
+
+int kvm_arm_get_writable_id_regs(ARMCPU *cpu, IdRegMap *idregmap);
 #else
 
 static inline bool kvm_arm_aarch32_supported(void)
@@ -231,6 +234,11 @@ static inline bool kvm_arm_mte_supported(void)
 static inline bool kvm_arm_el2_supported(void)
 {
     return false;
+}
+
+static inline int kvm_arm_get_writable_id_regs(ARMCPU *cpu, IdRegMap *idregmap)
+{
+    return -ENOSYS;
 }
 #endif
 
