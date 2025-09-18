@@ -322,6 +322,7 @@ int vfio_migration_set_state(VFIODevice *vbasedev,
                              enum vfio_device_mig_state new_state,
                              enum vfio_device_mig_state recover_state,
                              Error **errp);
+bool vfio_device_get_viommu_flags_want_nesting(VFIODevice *vbasedev);
 #endif
 
 bool vfio_migration_realize(VFIODevice *vbasedev, Error **errp);
