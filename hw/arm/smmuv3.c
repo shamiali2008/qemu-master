@@ -1971,7 +1971,7 @@ static bool smmu_validate_property(SMMUv3State *s, Error **errp)
             error_setg(errp, "pasid can only be enabled if accel=on");
             return false;
         }
-        return false;
+        return true;
     }
 
     if (s->oas != 44 && s->oas != 48) {
