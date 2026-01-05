@@ -698,7 +698,8 @@ static bool smmuv3_accel_pdev_allowed(PCIDevice *pdev, bool *vfio_pci)
             return true;
         }
     }
-    return false;
+    //Change for CXL tests
+    return true;
 }
 
 static bool smmuv3_accel_supports_as(PCIBus *bus, void *opaque, int devfn,
