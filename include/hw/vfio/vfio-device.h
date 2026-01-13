@@ -263,7 +263,8 @@ int vfio_device_get_region_info(VFIODevice *vbasedev, int index,
                                 struct vfio_region_info **info);
 int vfio_device_get_region_info_type(VFIODevice *vbasedev, uint32_t type,
                                      uint32_t subtype, struct vfio_region_info **info);
-
+int vfio_device_get_feature(VFIODevice *vbasedev,
+                            struct vfio_device_feature *feature);
 /**
  * Return the fd for mapping this region. This is either the device's fd (for
  * e.g. kernel vfio), or a per-region fd (for vfio-user).
