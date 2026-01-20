@@ -344,6 +344,7 @@ typedef struct AcpiSMMUv3Dev {
     hwaddr base;
     GArray *rc_smmu_idmaps;
     /* Offset of the SMMUv3 IORT Node relative to the start of the IORT */
+    uint32_t index;
     size_t offset;
     bool accel;
     bool ats;
@@ -403,6 +404,7 @@ static int iort_smmuv3_devices(Object *obj, void *opaque)
     bus = PCI_BUS(object_property_get_link(obj, "primary-bus", &error_abort));
     sdev.accel = object_property_get_bool(obj, "accel", &error_abort);
     sdev.ats = object_property_get_bool(obj, "ats", &error_abort);
+    sdev.index = object_property_get_uint(obj, "index", &error_abort);
     pbus = PLATFORM_BUS_DEVICE(vms->platform_bus_dev);
     sbdev = SYS_BUS_DEVICE(obj);
     sdev.base = platform_bus_get_mmio_addr(pbus, sbdev, 0);
@@ -638,7 +640,7 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
                      (ID_MAPPING_ENTRY_SIZE * smmu_mapping_count);
         build_append_int_noprefix(table_data, node_size, 2); /* Length */
         build_append_int_noprefix(table_data, 4, 1); /* Revision */
-        build_append_int_noprefix(table_data, id++, 4); /* Identifier */
+        build_append_int_noprefix(table_data, sdev->index, 4); /* Identifier */
         /* Number of ID mappings */
         build_append_int_noprefix(table_data, smmu_mapping_count, 4);
         /* Reference to ID Array */
@@ -1131,6 +1133,7 @@ static int smmuv3_cmdqv_devices(Object *obj, void *opaque)
         return 0;
     }
 
+    sdev.index = object_property_get_uint(obj, "index", &error_abort);
     pbus = PLATFORM_BUS_DEVICE(vms->platform_bus_dev);
     sbdev = SYS_BUS_DEVICE(obj);
     sdev.base = platform_bus_get_mmio_addr(pbus, sbdev, 1);
@@ -1155,17 +1158,14 @@ static void acpi_dsdt_add_tegra241_cmdqv(Aml *scope, VirtMachineState *vms)
                                    smmuv3_devs);
 
     for (i = 0; i < smmuv3_devs->len; i++) {
-        uint32_t identifier = i;
         AcpiSMMUv3Dev *sdev;
+        uint32_t identifier;
         Aml *dev, *crs, *addr;
 
         sdev = &g_array_index(smmuv3_devs, AcpiSMMUv3Dev, i);
-
+        identifier = sdev->index;
         dev = aml_device("CV%.02u", identifier);
         aml_append(dev, aml_name_decl("_HID", aml_string("NVDA200C")));
-        if (vms->its) {
-            identifier++;
-        }
         aml_append(dev, aml_name_decl("_UID", aml_int(identifier)));
         aml_append(dev, aml_name_decl("_CCA", aml_int(1)));
 
