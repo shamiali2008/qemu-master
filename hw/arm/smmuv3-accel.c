@@ -958,7 +958,7 @@ static void smmuv3_accel_as_init(SMMUv3State *s)
     address_space_init(shared_as_sysmem, &root, "smmuv3-accel-as-sysmem");
 }
 
-void smmuv3_accel_init(SMMUv3State *s)
+bool smmuv3_accel_init(SMMUv3State *s, Error **errp)
 {
     SMMUState *bs = ARM_SMMU(s);
 
@@ -972,4 +972,5 @@ void smmuv3_accel_init(SMMUv3State *s)
         s->oas == OAS_MODE_AUTO) {
         s->s_accel->auto_mode = true;
     }
+    return true;
 }
