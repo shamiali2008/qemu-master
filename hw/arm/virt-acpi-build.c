@@ -624,9 +624,11 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
         if (vms->msi_controller == VIRT_MSI_CTRL_ITS) {
             smmu_mapping_count = 1; /* ITS Group node */
             offset_to_id_array = SMMU_V3_ENTRY_SIZE; /* Just after the header */
+            id = sdev->id + 1;
         } else {
             smmu_mapping_count = 0; /* No ID mappings */
             offset_to_id_array = 0; /* No ID mappings array */
+            id = sdev->id;
         }
         sdev->offset = table_data->len - table.table_offset;
         /* Table 9 SMMUv3 Format */
@@ -635,7 +637,7 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
                      (ID_MAPPING_ENTRY_SIZE * smmu_mapping_count);
         build_append_int_noprefix(table_data, node_size, 2); /* Length */
         build_append_int_noprefix(table_data, 4, 1); /* Revision */
-        build_append_int_noprefix(table_data, sdev->id, 4); /* Identifier */
+        build_append_int_noprefix(table_data, id, 4); /* Identifier */
         /* Number of ID mappings */
         build_append_int_noprefix(table_data, smmu_mapping_count, 4);
         /* Reference to ID Array */
@@ -661,6 +663,7 @@ build_iort(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
             build_iort_id_mapping(table_data, 0, 0x10000, IORT_NODE_OFFSET, 0);
         }
     }
+    id++;
 
     /* Table 17 Root Complex Node */
     build_append_int_noprefix(table_data, 2 /* Root complex */, 1); /* Type */
@@ -1131,6 +1134,10 @@ static void acpi_dsdt_add_tegra241_cmdqv(Aml *scope, VirtMachineState *vms)
             continue;
         }
         id = object_property_get_uint(obj, "identifier", &error_abort);
+        if (vms->msi_controller == VIRT_MSI_CTRL_ITS) {
+            id++;
+        }
+
         pbus = PLATFORM_BUS_DEVICE(vms->platform_bus_dev);
         sbdev = SYS_BUS_DEVICE(obj);
         base = platform_bus_get_mmio_addr(pbus, sbdev, 1);
