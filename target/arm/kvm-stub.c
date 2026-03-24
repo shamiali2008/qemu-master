@@ -51,6 +51,15 @@ bool kvm_arm_el2_supported(void)
 {
     return false;
 }
+bool kvm_arm_set_target_impl_cpus(uint64_t num, ArmTargetImplCPU *cpus)
+{
+    return false;
+}
+
+bool kvm_arm_target_impl_cpus_supported(void)
+{
+    return false;
+}
 
 /*
  * These functions should never actually be called without KVM support.
