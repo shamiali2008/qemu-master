@@ -230,6 +230,8 @@ bool kvm_arm_target_impl_cpus_supported(void);
 bool kvm_arm_el2_supported(void);
 
 int kvm_arm_get_writable_id_regs(ARMCPU *cpu, IdRegMap *idregmap);
+
+bool kvm_arm_set_target_impl_cpus(uint64_t num, ArmTargetImplCPU *cpus);
 #else
 
 static inline bool kvm_arm_aarch32_supported(void)
@@ -265,6 +267,12 @@ static inline bool kvm_arm_el2_supported(void)
 static inline int kvm_arm_get_writable_id_regs(ARMCPU *cpu, IdRegMap *idregmap)
 {
     return -ENOSYS;
+}
+
+static inline
+bool kvm_arm_set_target_impl_cpus(uint64_t num, ArmTargetImplCPU *cpus)
+{
+    return false;
 }
 #endif
 
