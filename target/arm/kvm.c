@@ -2393,6 +2393,51 @@ int kvm_arch_pre_create_vcpu(CPUState *cpu, Error **errp)
     return 0;
 }
 
+static bool write_idregs_to_kvmstate(ARMCPU *cpu)
+{
+    CPUState *cs = CPU(cpu);
+    bool ok = true;
+
+    if (!cpu->writable_map) {
+        return true;
+    }
+
+    for (int i = 0; i < NR_ID_REGS; i++) {
+        uint64_t writable_mask = cpu->writable_map->regs[i];
+        int idx;
+        uint64_t val;
+        uint64_t regidx;
+        int ret;
+
+        if (!writable_mask) {
+            continue;
+        }
+
+        idx = kvm_idx_to_idregs_idx(i);
+        if (idx == -1) {
+            continue;
+        }
+
+        ARM64SysReg *sysregdesc = &arm64_id_regs[idx];
+
+        regidx = idregs_sysreg_to_kvm_reg(sysregdesc->sysreg);
+
+        val = cpu->isar.idregs[idx];
+
+        ret = kvm_set_one_reg(cs, regidx, &val);
+        if (ret) {
+            gchar *reg_str = kvm_print_register_name(regidx);
+
+            ok = false;
+            error_report("Failed to set ID reg %s to %"PRIx64": %d",
+                         reg_str, val, ret);
+            g_free(reg_str);
+        }
+    }
+
+    return ok;
+}
+
 int kvm_arch_init_vcpu(CPUState *cs)
 {
     int ret;
@@ -2480,6 +2525,10 @@ int kvm_arch_init_vcpu(CPUState *cs)
         if (ret) {
             return ret;
         }
+    }
+
+    if (!write_idregs_to_kvmstate(cpu)) {
+        return -EINVAL;
     }
 
     ret = kvm_arm_init_cpreg_list(cpu);
