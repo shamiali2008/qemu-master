@@ -145,6 +145,7 @@ struct VFIOPCIDevice {
     QemuUUID vf_token;
     EventNotifier err_notifier;
     EventNotifier req_notifier;
+    EventNotifier recovery_notifier;
     int (*resetfn)(struct VFIOPCIDevice *);
     uint32_t vendor_id;
     uint32_t device_id;
@@ -171,6 +172,7 @@ struct VFIOPCIDevice {
     OffAutoPCIBAR msix_relo;
     uint8_t nv_gpudirect_clique;
     bool pci_aer;
+    bool vfio_aer_recovery;
     bool req_enabled;
     bool has_flr;
     bool has_pm_reset;
@@ -284,6 +286,8 @@ void vfio_pci_intx_eoi(VFIODevice *vbasedev);
 void vfio_pci_put_device(VFIOPCIDevice *vdev);
 bool vfio_pci_populate_device(VFIOPCIDevice *vdev, Error **errp);
 void vfio_pci_register_err_notifier(VFIOPCIDevice *vdev);
+void vfio_pci_register_recovery_notifier(VFIOPCIDevice *vdev);
+void vfio_pci_unregister_recovery_notifier(VFIOPCIDevice *vdev);
 void vfio_pci_register_req_notifier(VFIOPCIDevice *vdev);
 void vfio_pci_teardown_msi(VFIOPCIDevice *vdev);
 

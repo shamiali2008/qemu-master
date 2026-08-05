@@ -3101,6 +3101,22 @@ bool vfio_pci_populate_device(VFIOPCIDevice *vdev, Error **errp)
                     vbasedev->name);
     }
 
+    /*
+     * Probe for the v8 host PCI error recovery feature.  This is a
+     * superset of the legacy err_trigger notification and requires the
+     * kernel vfio-pci AER recovery series.
+     */
+    {
+        struct vfio_device_feature probe = {
+            .argsz = sizeof(probe),
+            .flags = VFIO_DEVICE_FEATURE_PROBE |
+                     VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY,
+        };
+        if (vdev->pci_aer && vfio_device_get_feature(vbasedev, &probe) == 0) {
+            vdev->vfio_aer_recovery = true;
+        }
+    }
+
     return true;
 }
 
@@ -3134,15 +3150,21 @@ static void vfio_err_notifier_handler(void *opaque)
     }
 
     /*
-     * TBD. Retrieve the error details and decide what action
-     * needs to be taken. One of the actions could be to pass
-     * the error to the guest and have the guest driver recover
-     * from the error. This requires that PCIe capabilities be
-     * exposed to the guest. For now, we just terminate the
-     * guest to contain the error.
+     * If the new recovery feature is enabled the recovery_notifier
+     * eventfd drives the outcome.  The legacy err_trigger still fires
+     * alongside it; suppress the immediate vm_stop and let the recovery
+     * handler decide.
      */
+    if (vdev->vfio_aer_recovery) {
+        warn_report(VFIO_MSG_PREFIX
+                    "AER error signaled; host recovery in progress",
+                    vdev->vbasedev.name);
+        return;
+    }
 
-    error_report("%s(%s) Unrecoverable error detected. Please collect any data possible and then kill the guest", __func__, vdev->vbasedev.name);
+    error_report("%s(%s) Unrecoverable error detected. Please collect "
+                 "any data possible and then kill the guest",
+                 __func__, vdev->vbasedev.name);
 
     vm_stop(RUN_STATE_INTERNAL_ERROR);
 }
@@ -3201,6 +3223,132 @@ static void vfio_unregister_err_notifier(VFIOPCIDevice *vdev)
     qemu_set_fd_handler(event_notifier_get_fd(&vdev->err_notifier),
                         NULL, NULL, vdev);
     vfio_notifier_cleanup(vdev, &vdev->err_notifier, "err_notifier", 0);
+}
+
+static void vfio_recovery_notifier_handler(void *opaque)
+{
+    VFIOPCIDevice *vdev = opaque;
+    VFIODevice *vbasedev = &vdev->vbasedev;
+    struct {
+        struct vfio_device_feature feat;
+        struct vfio_device_pci_error_recovery recovery;
+    } buf = {};
+    int ret;
+
+    if (!event_notifier_test_and_clear(&vdev->recovery_notifier)) {
+        return;
+    }
+
+    buf.feat.argsz = sizeof(buf);
+    buf.feat.flags = VFIO_DEVICE_FEATURE_GET |
+                     VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY;
+    buf.recovery.eventfd = -1;
+
+    ret = vfio_device_get_feature(vbasedev, &buf.feat);
+    if (ret) {
+        error_report(VFIO_MSG_PREFIX "failed to get AER recovery state: %s",
+                     vbasedev->name, strerror(-ret));
+        vm_stop(RUN_STATE_INTERNAL_ERROR);
+        return;
+    }
+
+    if (buf.recovery.flags & VFIO_PCI_ERROR_RECOVERY_IN_PROGRESS) {
+        warn_report(VFIO_MSG_PREFIX
+                    "AER recovery started (seq=%"PRIu64"%s), "
+                    "device access blocked",
+                    vbasedev->name, (uint64_t)buf.recovery.sequence,
+                    (buf.recovery.flags &
+                     VFIO_PCI_ERROR_RECOVERY_CHANNEL_FROZEN) ?
+                    ", channel frozen" : "");
+        return;
+    }
+
+    /* Recovery complete — inspect outcome. */
+    if (buf.recovery.flags & VFIO_PCI_ERROR_RECOVERY_FAILED) {
+        error_report(VFIO_MSG_PREFIX
+                     "AER recovery failed (seq=%"PRIu64"). "
+                     "Please collect any data and kill the guest",
+                     vbasedev->name, (uint64_t)buf.recovery.sequence);
+        vm_stop(RUN_STATE_INTERNAL_ERROR);
+        return;
+    }
+
+    if (buf.recovery.flags & VFIO_PCI_ERROR_RECOVERY_DEVICE_RESET) {
+        warn_report(VFIO_MSG_PREFIX
+                    "AER recovery completed with device reset (seq=%"PRIu64").",
+                    vbasedev->name, (uint64_t)buf.recovery.sequence);
+    } else {
+        warn_report(VFIO_MSG_PREFIX
+                    "AER recovery completed successfully (seq=%"PRIu64")",
+                    vbasedev->name, (uint64_t)buf.recovery.sequence);
+    }
+}
+
+void vfio_pci_register_recovery_notifier(VFIOPCIDevice *vdev)
+{
+    VFIODevice *vbasedev = &vdev->vbasedev;
+    Error *err = NULL;
+    int32_t fd;
+    struct {
+        struct vfio_device_feature feat;
+        struct vfio_device_pci_error_recovery recovery;
+    } buf = {};
+
+    if (!vdev->vfio_aer_recovery) {
+        return;
+    }
+
+    if (!vfio_notifier_init(vdev, &vdev->recovery_notifier,
+                            "recovery_notifier", 0, &err)) {
+        error_report_err(err);
+        vdev->vfio_aer_recovery = false;
+        return;
+    }
+
+    fd = event_notifier_get_fd(&vdev->recovery_notifier);
+    qemu_set_fd_handler(fd, vfio_recovery_notifier_handler, NULL, vdev);
+
+    buf.feat.argsz = sizeof(buf);
+    buf.feat.flags = VFIO_DEVICE_FEATURE_SET |
+                     VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY;
+    buf.recovery.eventfd = fd;
+
+    int ret = vfio_device_get_feature(vbasedev, &buf.feat);
+    if (ret != 0) {
+        error_report(VFIO_MSG_PREFIX
+                     "failed to enable AER recovery feature: %s",
+                     vbasedev->name, strerror(-ret));
+        qemu_set_fd_handler(fd, NULL, NULL, vdev);
+        vfio_notifier_cleanup(vdev, &vdev->recovery_notifier,
+                              "recovery_notifier", 0);
+        vdev->vfio_aer_recovery = false;
+    }
+}
+
+void vfio_pci_unregister_recovery_notifier(VFIOPCIDevice *vdev)
+{
+    VFIODevice *vbasedev = &vdev->vbasedev;
+    struct {
+        struct vfio_device_feature feat;
+        struct vfio_device_pci_error_recovery recovery;
+    } buf = {};
+
+    if (!vdev->vfio_aer_recovery) {
+        return;
+    }
+
+    /* Disable the feature; ignore errors if recovery is in progress. */
+    buf.feat.argsz = sizeof(buf);
+    buf.feat.flags = VFIO_DEVICE_FEATURE_SET |
+                     VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY;
+    buf.recovery.eventfd = -1;
+    vfio_device_get_feature(vbasedev, &buf.feat);
+
+    qemu_set_fd_handler(event_notifier_get_fd(&vdev->recovery_notifier),
+                        NULL, NULL, vdev);
+    vfio_notifier_cleanup(vdev, &vdev->recovery_notifier,
+                          "recovery_notifier", 0);
+    vdev->vfio_aer_recovery = false;
 }
 
 static void vfio_req_notifier_handler(void *opaque)
@@ -3585,6 +3733,7 @@ static void vfio_pci_realize(PCIDevice *pdev, Error **errp)
     }
 
     vfio_pci_register_err_notifier(vdev);
+    vfio_pci_register_recovery_notifier(vdev);
     vfio_pci_register_req_notifier(vdev);
     vfio_setup_resetfn_quirk(vdev);
     vfio_cpr_pci_register_device(vdev);
@@ -3627,6 +3776,7 @@ static void vfio_exitfn(PCIDevice *pdev)
     VFIODevice *vbasedev = &vdev->vbasedev;
 
     vfio_display_exit(vdev);
+    vfio_pci_unregister_recovery_notifier(vdev);
     vfio_unregister_req_notifier(vdev);
     vfio_unregister_err_notifier(vdev);
     pci_device_set_intx_routing_notifier(pdev, NULL);
