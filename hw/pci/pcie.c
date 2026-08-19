@@ -244,6 +244,15 @@ int pcie_cap_init(PCIDevice *dev, uint8_t offset,
     /* Fill link speed and width options */
     pcie_cap_fill_slot_lnk(dev);
 
+    /*
+     * Link Status 2 carries the Flit Mode Status bit, which
+     * pcie_sync_bridge_lnk() copies from the device below the bridge. For an
+     * assigned device that value comes from real hardware and can differ
+     * between two hosts, so checking it on migration would reject an
+     * otherwise valid stream. Same reasoning as PCI_EXP_LNKSTA above.
+     */
+    pci_set_word(dev->cmask + pos + PCI_EXP_LNKSTA2, 0);
+
     /* Filling v2 specific values */
     pci_set_long(exp_cap + PCI_EXP_DEVCAP2,
                  PCI_EXP_DEVCAP2_EFF | PCI_EXP_DEVCAP2_EETLPP);
