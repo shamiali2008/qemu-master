@@ -145,6 +145,8 @@ struct VFIOPCIDevice {
     QemuUUID vf_token;
     EventNotifier err_notifier;
     EventNotifier req_notifier;
+    EventNotifier recovery_notifier;
+    uint64_t recovery_sequence;
     int (*resetfn)(struct VFIOPCIDevice *);
     uint32_t vendor_id;
     uint32_t device_id;
@@ -171,6 +173,8 @@ struct VFIOPCIDevice {
     OffAutoPCIBAR msix_relo;
     uint8_t nv_gpudirect_clique;
     bool pci_aer;
+    bool pci_error_recovery;
+    bool recovery_enabled;
     bool req_enabled;
     bool has_flr;
     bool has_pm_reset;

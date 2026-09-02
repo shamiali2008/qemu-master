@@ -3317,6 +3317,160 @@ static void vfio_unregister_err_notifier(VFIOPCIDevice *vdev)
     vfio_notifier_cleanup(vdev, &vdev->err_notifier, "err_notifier", 0);
 }
 
+/*
+ * Host PCI error recovery. The kernel runs the sequence and reports what
+ * happened through a dedicated eventfd and a status word.
+ */
+typedef struct {
+    struct vfio_device_feature feat;
+    struct vfio_device_pci_error_recovery recovery;
+} VFIORecoveryFeature;
+
+static bool vfio_pci_recovery_get_state(VFIOPCIDevice *vdev,
+                                        VFIORecoveryFeature *buf, Error **errp)
+{
+    int ret;
+
+    memset(buf, 0, sizeof(*buf));
+    buf->feat.argsz = sizeof(*buf);
+    buf->feat.flags = VFIO_DEVICE_FEATURE_GET |
+                      VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY;
+    buf->recovery.eventfd = -1;
+
+    ret = vfio_device_get_feature(&vdev->vbasedev, &buf->feat);
+    if (ret) {
+        error_setg_errno(errp, -ret, "failed to read PCI error recovery state");
+        return false;
+    }
+
+    return true;
+}
+
+static void vfio_pci_recovery_notifier_handler(void *opaque)
+{
+    VFIOPCIDevice *vdev = opaque;
+    VFIORecoveryFeature buf;
+    Error *err = NULL;
+    uint32_t flags;
+
+    if (!event_notifier_test_and_clear(&vdev->recovery_notifier)) {
+        return;
+    }
+
+    if (!vfio_pci_recovery_get_state(vdev, &buf, &err)) {
+        error_reportf_err(err, VFIO_MSG_PREFIX, vdev->vbasedev.name);
+        return;
+    }
+
+    flags = buf.recovery.flags;
+    vdev->recovery_sequence = buf.recovery.sequence;
+
+    /*
+     * IN_PROGRESS is not guaranteed to be observable, since a recovery which
+     * needs no reset can finish before this handler runs. Report from the
+     * status bits.
+     */
+    if (flags & VFIO_PCI_ERROR_RECOVERY_IN_PROGRESS) {
+        info_report(VFIO_MSG_PREFIX
+                    "host PCI error recovery started (seq %" PRIu64 "%s)",
+                    vdev->vbasedev.name, vdev->recovery_sequence,
+                    (flags & VFIO_PCI_ERROR_RECOVERY_CHANNEL_FROZEN) ?
+                    ", channel frozen" : "");
+        return;
+    }
+
+    if (flags & VFIO_PCI_ERROR_RECOVERY_FAILED) {
+        error_report(VFIO_MSG_PREFIX
+                     "host PCI error recovery failed (seq %" PRIu64 "). "
+                     "The device cannot be used again until it is closed and "
+                     "reopened",
+                     vdev->vbasedev.name, vdev->recovery_sequence);
+        return;
+    }
+
+    info_report(VFIO_MSG_PREFIX
+                "host PCI error recovery completed (seq %" PRIu64 "%s)",
+                vdev->vbasedev.name, vdev->recovery_sequence,
+                (flags & VFIO_PCI_ERROR_RECOVERY_DEVICE_RESET) ?
+                ", device was reset" : "");
+}
+
+static void vfio_pci_register_recovery_notifier(VFIOPCIDevice *vdev)
+{
+    VFIORecoveryFeature buf;
+    Error *err = NULL;
+    int32_t fd;
+    int ret;
+
+    if (!vdev->pci_error_recovery) {
+        return;
+    }
+
+    if (!vfio_pci_recovery_get_state(vdev, &buf, &err)) {
+        warn_reportf_err(err, VFIO_MSG_PREFIX, vdev->vbasedev.name);
+        return;
+    }
+
+    if (!vfio_notifier_init(vdev, &vdev->recovery_notifier, "recovery_notifier",
+                            0, &err)) {
+        warn_reportf_err(err, VFIO_MSG_PREFIX, vdev->vbasedev.name);
+        return;
+    }
+
+    fd = event_notifier_get_fd(&vdev->recovery_notifier);
+    qemu_set_fd_handler(fd, vfio_pci_recovery_notifier_handler, NULL, vdev);
+
+    memset(&buf, 0, sizeof(buf));
+    buf.feat.argsz = sizeof(buf);
+    buf.feat.flags = VFIO_DEVICE_FEATURE_SET |
+                     VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY;
+    buf.recovery.eventfd = fd;
+
+    ret = vfio_device_get_feature(&vdev->vbasedev, &buf.feat);
+    if (ret) {
+        warn_report(VFIO_MSG_PREFIX "failed to enable PCI error recovery: %s",
+                    vdev->vbasedev.name, strerror(-ret));
+        qemu_set_fd_handler(fd, NULL, NULL, vdev);
+        vfio_notifier_cleanup(vdev, &vdev->recovery_notifier,
+                              "recovery_notifier", 0);
+        return;
+    }
+
+    vdev->recovery_enabled = true;
+}
+
+static void vfio_pci_unregister_recovery_notifier(VFIOPCIDevice *vdev)
+{
+    VFIORecoveryFeature buf;
+    int ret;
+
+    if (!vdev->recovery_enabled) {
+        return;
+    }
+
+    memset(&buf, 0, sizeof(buf));
+    buf.feat.argsz = sizeof(buf);
+    buf.feat.flags = VFIO_DEVICE_FEATURE_SET |
+                     VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY;
+    buf.recovery.eventfd = -1;
+
+    /*
+     * Disabling is refused while an event is in progress or after a terminal
+     * failure. The device is going away either way, so report and carry on.
+     */
+    ret = vfio_device_get_feature(&vdev->vbasedev, &buf.feat);
+    if (ret) {
+        warn_report(VFIO_MSG_PREFIX "failed to disable PCI error recovery: %s",
+                    vdev->vbasedev.name, strerror(-ret));
+    }
+
+    qemu_set_fd_handler(event_notifier_get_fd(&vdev->recovery_notifier),
+                        NULL, NULL, vdev);
+    vfio_notifier_cleanup(vdev, &vdev->recovery_notifier, "recovery_notifier",
+                          0);
+    vdev->recovery_enabled = false;
+}
+
 static void vfio_req_notifier_handler(void *opaque)
 {
     VFIOPCIDevice *vdev = opaque;
@@ -3699,6 +3853,7 @@ static void vfio_pci_realize(PCIDevice *pdev, Error **errp)
     }
 
     vfio_pci_register_err_notifier(vdev);
+    vfio_pci_register_recovery_notifier(vdev);
     vfio_pci_register_req_notifier(vdev);
     vfio_setup_resetfn_quirk(vdev);
     vfio_cpr_pci_register_device(vdev);
@@ -3742,6 +3897,7 @@ static void vfio_exitfn(PCIDevice *pdev)
 
     vfio_display_exit(vdev);
     vfio_unregister_req_notifier(vdev);
+    vfio_pci_unregister_recovery_notifier(vdev);
     vfio_unregister_err_notifier(vdev);
     pci_device_set_intx_routing_notifier(pdev, NULL);
     if (vdev->irqchip_change_notifier.notify) {
@@ -3904,6 +4060,8 @@ static const Property vfio_pci_properties[] = {
     DEFINE_PROP_BOOL("x-no-mmap", VFIOPCIDevice, vbasedev.no_mmap, false),
     DEFINE_PROP_BOOL("x-balloon-allowed", VFIOPCIDevice,
                      vbasedev.ram_block_discard_allowed, false),
+    DEFINE_PROP_BOOL("x-pci-error-recovery", VFIOPCIDevice,
+                     pci_error_recovery, false),
     DEFINE_PROP_BOOL("x-no-kvm-intx", VFIOPCIDevice, no_kvm_intx, false),
     DEFINE_PROP_BOOL("x-no-kvm-msi", VFIOPCIDevice, no_kvm_msi, false),
     DEFINE_PROP_BOOL("x-no-kvm-msix", VFIOPCIDevice, no_kvm_msix, false),
