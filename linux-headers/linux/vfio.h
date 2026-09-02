@@ -1534,6 +1534,45 @@ struct vfio_device_feature_dma_buf {
  */
 #define VFIO_DEVICE_FEATURE_MIG_PRECOPY_INFOv2  12
 
+/*
+ * Report host PCI error recovery state for the device.
+ *
+ * The kernel runs the PCI error recovery sequence and reports what happened
+ * to userspace. Userspace observes recovery rather than taking part in it.
+ *
+ * The sequence number is incremented at the start of each event and remains
+ * unchanged for its subsequent state changes, so userspace can distinguish a
+ * new event from completion of the current one and detect coalesced
+ * notifications. It restarts from zero each time recovery is enabled.
+ *
+ * ENABLED reports that userspace has enabled recovery. CHANNEL_FROZEN records
+ * that recovery started with the PCI channel frozen. DEVICE_RESET records that
+ * the host reset the device. FAILED records that recovery did not complete
+ * successfully and is terminal for the current device open.
+ *
+ * When DEVICE_RESET is reported the host reset the device, which tears down
+ * the interrupt configuration the user had established. INTx, MSI and MSI-X
+ * must be re-armed with VFIO_DEVICE_SET_IRQS before interrupts resume.
+ *
+ * IN_PROGRESS is not guaranteed to be observable. Treat a notification as "an
+ * event occurred" and read the sequence number and the status bits to learn
+ * what happened.
+ *
+ * This eventfd is separate from VFIO_PCI_ERR_IRQ_INDEX and additional to it.
+ */
+struct vfio_device_pci_error_recovery {
+	__u32 flags;
+#define VFIO_PCI_ERROR_RECOVERY_IN_PROGRESS	(1U << 0)
+#define VFIO_PCI_ERROR_RECOVERY_CHANNEL_FROZEN	(1U << 1)
+#define VFIO_PCI_ERROR_RECOVERY_DEVICE_RESET	(1U << 2)
+#define VFIO_PCI_ERROR_RECOVERY_FAILED		(1U << 3)
+#define VFIO_PCI_ERROR_RECOVERY_ENABLED		(1U << 4)
+	__s32 eventfd;
+	__aligned_u64 sequence;
+};
+
+#define VFIO_DEVICE_FEATURE_PCI_ERROR_RECOVERY 14
+
 /* -------- API for Type1 VFIO IOMMU -------- */
 
 /**
