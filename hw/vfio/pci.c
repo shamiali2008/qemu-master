@@ -3386,6 +3386,37 @@ static bool vfio_pci_recovery_get_state(VFIOPCIDevice *vdev,
     return true;
 }
 
+/*
+ * Report the event once the host has finished, so the guest driver's error
+ * handlers run against a device it can read.
+ */
+static void vfio_pci_recovery_inject(VFIOPCIDevice *vdev, uint32_t flags)
+{
+    PCIDevice *pdev = PCI_DEVICE(vdev);
+    PCIEAERErr aer_err = {};
+    int ret;
+
+    if (!pdev->exp.aer_cap) {
+        return;
+    }
+
+    /*
+     * The kernel reports severity, not cause, so name a cause carrying the
+     * matching severity. Surprise down is fatal by default, completer abort
+     * is not.
+     */
+    aer_err.status = (flags & VFIO_PCI_ERROR_RECOVERY_CHANNEL_FROZEN) ?
+                     PCI_ERR_UNC_SDN : PCI_ERR_UNC_COMP_ABORT;
+    aer_err.source_id = pci_requester_id(pdev);
+
+    ret = pcie_aer_inject_error(pdev, &aer_err);
+    if (ret < 0) {
+        warn_report(VFIO_MSG_PREFIX
+                    "failed to report the error to the guest: %s",
+                    vdev->vbasedev.name, strerror(-ret));
+    }
+}
+
 static void vfio_pci_recovery_notifier_handler(void *opaque)
 {
     VFIOPCIDevice *vdev = opaque;
@@ -3435,6 +3466,8 @@ static void vfio_pci_recovery_notifier_handler(void *opaque)
                 vdev->vbasedev.name, vdev->recovery_sequence,
                 (flags & VFIO_PCI_ERROR_RECOVERY_DEVICE_RESET) ?
                 ", device was reset" : "");
+
+    vfio_pci_recovery_inject(vdev, flags);
 }
 
 static void vfio_pci_register_recovery_notifier(VFIOPCIDevice *vdev)
