@@ -2621,6 +2621,32 @@ static bool vfio_pci_ats_requested_and_supported(VFIOPCIDevice *vdev,
     return true;
 }
 
+/*
+ * Take ownership of the AER capability. Passed through it leaves
+ * dev->exp.aer_cap unset, and pcie_aer_inject_error() then records nothing in
+ * the status register or the header log. Reads are served from QEMU, writes
+ * still reach the device.
+ */
+static bool vfio_pci_setup_aer_ecap(VFIOPCIDevice *vdev, uint16_t pos,
+                                    uint8_t cap_ver, uint16_t size)
+{
+    PCIDevice *pdev = PCI_DEVICE(vdev);
+    Error *err = NULL;
+
+    if (!vdev->pci_error_recovery) {
+        return false;
+    }
+
+    if (pcie_aer_init(pdev, cap_ver, pos, size, &err) < 0) {
+        warn_reportf_err(err, VFIO_MSG_PREFIX, vdev->vbasedev.name);
+        return false;
+    }
+
+    memset(vdev->emulated_config_bits + pos, 0xff, size);
+
+    return true;
+}
+
 static void vfio_add_ext_cap(VFIOPCIDevice *vdev, bool ats_needed)
 {
     PCIDevice *pdev = PCI_DEVICE(vdev);
@@ -2701,6 +2727,11 @@ static void vfio_add_ext_cap(VFIOPCIDevice *vdev, bool ats_needed)
             break;
         case PCI_EXT_CAP_ID_REBAR:
             if (!vfio_setup_rebar_ecap(vdev, next)) {
+                pcie_add_capability(pdev, cap_id, cap_ver, next, size);
+            }
+            break;
+        case PCI_EXT_CAP_ID_ERR:
+            if (!vfio_pci_setup_aer_ecap(vdev, next, cap_ver, size)) {
                 pcie_add_capability(pdev, cap_id, cap_ver, next, size);
             }
             break;
