@@ -3248,6 +3248,15 @@ static void vfio_err_notifier_handler(void *opaque)
     }
 
     /*
+     * This index signals on every error whether or not recovery is enabled,
+     * and arrives before the recovery eventfd. Leave the outcome to that
+     * handler, which stops the VM itself if the device did not come back.
+     */
+    if (vdev->recovery_enabled) {
+        return;
+    }
+
+    /*
      * TBD. Retrieve the error details and decide what action
      * needs to be taken. One of the actions could be to pass
      * the error to the guest and have the guest driver recover
@@ -3383,8 +3392,10 @@ static void vfio_pci_recovery_notifier_handler(void *opaque)
         error_report(VFIO_MSG_PREFIX
                      "host PCI error recovery failed (seq %" PRIu64 "). "
                      "The device cannot be used again until it is closed and "
-                     "reopened",
+                     "reopened. Please collect any data possible and then "
+                     "kill the guest",
                      vdev->vbasedev.name, vdev->recovery_sequence);
+        vm_stop(RUN_STATE_INTERNAL_ERROR);
         return;
     }
 
